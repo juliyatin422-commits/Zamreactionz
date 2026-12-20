@@ -54,7 +54,6 @@
   const emojiGrid = document.getElementById("emoji-grid");
   const selectedEmojiBadge = document.getElementById("selected-emoji-badge");
   const customEmojiInput = document.getElementById("custom-emoji");
-  const forceEmojiCheck = document.getElementById("force-emoji");
 
   const submitBtn = document.getElementById("submit-btn");
   const submitLabel = document.getElementById("submit-label");
@@ -192,11 +191,7 @@
   }
 
   function buildRequestUrl(link, emoji) {
-    let url = API_BASE + encodeURIComponent(link.trim());
-    if (forceEmojiCheck.checked && emoji) {
-      url += "&emoji=" + encodeURIComponent(emoji);
-    }
-    return url;
+    return API_BASE + encodeURIComponent(link.trim()) + "&emoji=" + encodeURIComponent(emoji);
   }
 
   // Render functions
@@ -429,7 +424,6 @@
   });
 
   customEmojiInput.addEventListener("input", renderEmojiGrid);
-  forceEmojiCheck.addEventListener("change", () => playTone("click"));
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -483,17 +477,35 @@
       let ok = res.ok;
       let summary = ok
         ? "Reaksi berhasil dikirim ke channel tujuan."
-        : "Permintaan gagal diproses. Periksa kembali link channel.";
+        : `Permintaan gagal diproses (HTTP ${res.status}).`;
 
       try {
         const json = JSON.parse(rawText);
         if (json && typeof json === "object") {
-          if (typeof json.status === "boolean") ok = json.status && res.ok;
-          if (json.message || json.msg || json.result) {
-            summary = String(json.message || json.msg || json.result);
+          if (typeof json.status === "boolean") {
+            ok = json.status && res.ok;
+          } else if (typeof json.success === "boolean") {
+            ok = json.success && res.ok;
+          } else if (typeof json.status === "string") {
+            const st = json.status.toLowerCase();
+            if (["ok", "success", "true", "berhasil"].includes(st)) ok = res.ok;
+            else if (["error", "fail", "failed", "false", "gagal"].includes(st)) ok = false;
+          } else if (typeof json.code === "number") {
+            ok = json.code >= 200 && json.code < 300;
+          }
+
+          const msg = json.message || json.msg || json.error || json.detail || json.result;
+          if (msg !== undefined && msg !== null && String(msg).trim() !== "") {
+            summary = typeof msg === "object" ? JSON.stringify(msg) : String(msg);
           }
         }
-      } catch {}
+      } catch {
+        const snippet = rawText.trim().slice(0, 140);
+        if (snippet) summary = snippet;
+      }
+
+      // Never leak upstream API URL in visible error text
+      summary = summary.replace(/https?:\/\/[^\s"'<>]*api-cloud[^\s"'<>]*/gi, "[server]");
 
       showResponse({ ok, statusCode: res.status, latencyMs: elapsed, emoji, summary });
       setStatus(ok ? "LIVE" : "ERROR");
@@ -540,14 +552,20 @@
       const res = await fetch(API_BASE, { method: "GET" });
       const elapsed = Date.now() - started;
       setStatus(res.ok ? "LIVE" : "ERROR");
+      let pingMsg = res.ok
+        ? `Server aktif dan siap menerima reaksi (${elapsed} ms).`
+        : `Server merespon dengan kode ${res.status}.`;
+      try {
+        const pText = await res.text();
+        const pJson = JSON.parse(pText);
+        if (pJson && pJson.message) pingMsg = `${pJson.message} (HTTP ${res.status})`;
+      } catch {}
       showResponse({
-        ok: res.ok,
+        ok: res.ok || res.status === 400,
         statusCode: res.status,
         latencyMs: elapsed,
         emoji: "⚡",
-        summary: res.ok
-          ? `Server aktif dan siap menerima reaksi (${elapsed} ms).`
-          : `Server merespon dengan kode ${res.status}.`,
+        summary: res.status === 400 ? `Server aktif dan terhubung (${elapsed} ms).` : pingMsg,
       });
       showToast(`Server merespon (${elapsed} ms)`, res.ok ? "success" : "info");
     } catch {
